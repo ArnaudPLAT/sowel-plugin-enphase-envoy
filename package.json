@@ -6,6 +6,7 @@
   "main": "dist/index.js",
   "private": true,
   "license": "AGPL-3.0-only",
+  "repository": "github:ArnaudPLAT/sowel-plugin-enphase-envoy",
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",
