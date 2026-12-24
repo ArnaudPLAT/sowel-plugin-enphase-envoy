@@ -5,6 +5,7 @@
   "type": "module",
   "main": "dist/index.js",
   "private": true,
+  "license": "AGPL-3.0-only",
   "scripts": {
     "build": "tsc",
     "dev": "tsc --watch",
