@@ -27,6 +27,31 @@ export function needsRenewal(token: string | undefined, nowS: number, marginS = 
   return exp === undefined || exp - nowS < marginS;
 }
 
+/**
+ * Spacing between two token requests to Enphase, whatever their outcome.
+ * A failed request must not be retried on every poll, and neither must a
+ * successful one whose token the gateway then refuses: asking Enphase every
+ * 15 seconds could get the account locked.
+ */
+export class RenewalGate {
+  private nextAllowedAt = 0;
+
+  constructor(private readonly spacingMs: number) {}
+
+  canTry(nowMs: number): boolean {
+    return nowMs >= this.nextAllowedAt;
+  }
+
+  /** Call after every request to Enphase, success or failure. */
+  recordAttempt(nowMs: number): void {
+    this.nextAllowedAt = nowMs + this.spacingMs;
+  }
+
+  reset(): void {
+    this.nextAllowedAt = 0;
+  }
+}
+
 export const ENLIGHTEN_LOGIN_URL = "https://enlighten.enphaseenergy.com/login/login.json";
 export const ENTREZ_TOKEN_URL = "https://entrez.enphaseenergy.com/tokens";
 

@@ -36,7 +36,7 @@ import type {
   PluginDeps,
   SettingsManager,
 } from "./sowel-types.js";
-import { needsRenewal, requestToken, tokenExpiry } from "./token.js";
+import { RenewalGate, needsRenewal, requestToken, tokenExpiry } from "./token.js";
 
 const INTEGRATION_ID = "enphase-envoy";
 const PREFIX = `integration.${INTEGRATION_ID}.`;
@@ -48,8 +48,8 @@ const DEFAULT_METER_S = 15;
 const DEFAULT_INVERTER_S = 60;
 /** Meter list (which eid measures what) is read again this often. */
 const METER_LIST_REFRESH_MS = 3600_000;
-/** After a failed token renewal, wait this long before asking Enphase again. */
-const RENEW_RETRY_MS = 15 * 60_000;
+/** Ask Enphase for a token at most this often, after a failure as after a refused new token. */
+const RENEW_SPACING_MS = 15 * 60_000;
 /** Largest energy credited from one reading: a few hours of catch-up, never a lifetime counter. */
 const MAX_METER_DELTA_WH = 50_000;
 const MAX_INVERTER_DELTA_WH = 5_000;
@@ -83,7 +83,7 @@ class EnphaseEnvoyPlugin implements IntegrationPlugin {
   private metersReadAt = 0;
   private inverterDueAt = 0;
   private lastPollAt: string | null = null;
-  private nextRenewAttemptAt = 0;
+  private readonly renewalGate = new RenewalGate(RENEW_SPACING_MS);
   private readonly discovered = new Set<string>();
   private readonly onlineInverters = new Set<string>();
   private meterDelta: CounterDelta;
@@ -154,7 +154,7 @@ class EnphaseEnvoyPlugin implements IntegrationPlugin {
     this.inverterDelta = this.newDelta(MAX_INVERTER_DELTA_WH);
     this.metersReadAt = 0;
     this.inverterDueAt = 0;
-    this.nextRenewAttemptAt = 0;
+    this.renewalGate.reset();
     this.running = true;
     this.status = "disconnected";
     this.detail = "Connecting to the gateway";
@@ -268,23 +268,27 @@ class EnphaseEnvoyPlugin implements IntegrationPlugin {
     const password = this.setting("enlighten_password");
     if (!email || !password) {
       if (current && !needsRenewal(current, nowS(), 0) && !force) return; // still valid, just close to expiry
-      throw new Error("The access token has expired: give the Enphase account so the plugin can renew it");
+      throw new Error(
+        force
+          ? "The gateway refused the access token: give the Enphase account so the plugin can renew it"
+          : "The access token has expired: give the Enphase account so the plugin can renew it",
+      );
     }
-    if (Date.now() < this.nextRenewAttemptAt) {
+    if (!this.renewalGate.canTry(Date.now())) {
       if (current && !needsRenewal(current, nowS(), 0) && !force) return;
-      throw new Error("Token renewal failed recently, next try in a few minutes");
+      throw new Error(
+        force
+          ? "The gateway refused the access token, a new one was asked recently: next try within 15 minutes"
+          : "Token renewal failed recently: next try within 15 minutes",
+      );
     }
 
-    try {
-      this.serial ??= await client.readSerial();
-      const token = await requestToken(email, password, this.serial);
-      this.settings.set(`${PREFIX}token`, token);
-      const exp = tokenExpiry(token);
-      this.logger.info({ expires: exp ? new Date(exp * 1000).toISOString() : null }, "Gateway token renewed");
-    } catch (err) {
-      this.nextRenewAttemptAt = Date.now() + RENEW_RETRY_MS;
-      throw err;
-    }
+    this.renewalGate.recordAttempt(Date.now());
+    this.serial ??= await client.readSerial();
+    const token = await requestToken(email, password, this.serial);
+    this.settings.set(`${PREFIX}token`, token);
+    const exp = tokenExpiry(token);
+    this.logger.info({ expires: exp ? new Date(exp * 1000).toISOString() : null }, "Gateway token renewed");
   }
 
   // ---------- Status ----------

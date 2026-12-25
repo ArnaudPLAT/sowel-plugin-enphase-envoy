@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ENLIGHTEN_LOGIN_URL, ENTREZ_TOKEN_URL, needsRenewal, requestToken, tokenExpiry, type FetchFn } from "./token.js";
+import { ENLIGHTEN_LOGIN_URL, ENTREZ_TOKEN_URL, RenewalGate, needsRenewal, requestToken, tokenExpiry, type FetchFn } from "./token.js";
 
 const b64 = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
 const jwt = (payload: object) => `${b64({ alg: "ES256" })}.${b64(payload)}.signature`;
@@ -58,5 +58,28 @@ describe("requestToken", () => {
   it("reports an HTTP failure", async () => {
     const fake: FetchFn = async () => new Response("", { status: 503 });
     await expect(requestToken("a", "b", "1", fake)).rejects.toThrow(/HTTP 503/);
+  });
+});
+
+describe("RenewalGate", () => {
+  const spacing = 15 * 60_000;
+
+  it("lets the first request through", () => {
+    expect(new RenewalGate(spacing).canTry(0)).toBe(true);
+  });
+
+  it("waits after a successful request too, so a refused new token is not re-asked on every poll", () => {
+    const gate = new RenewalGate(spacing);
+    gate.recordAttempt(1_000);
+    expect(gate.canTry(1_000 + 15_000)).toBe(false); // next poll, 15 s later
+    expect(gate.canTry(1_000 + spacing - 1)).toBe(false);
+    expect(gate.canTry(1_000 + spacing)).toBe(true);
+  });
+
+  it("opens again after a reset (plugin restart)", () => {
+    const gate = new RenewalGate(spacing);
+    gate.recordAttempt(1_000);
+    gate.reset();
+    expect(gate.canTry(2_000)).toBe(true);
   });
 });
