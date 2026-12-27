@@ -87,6 +87,8 @@ class EnphaseEnvoyPlugin implements IntegrationPlugin {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private client: EnvoyClient | null = null;
   private serial: string | null = null;
+  /** The serial number kept in the settings was checked since the last start. */
+  private serialKept = false;
   private meters: MeterInfo[] = [];
   private metersReadAt = 0;
   private inverterDueAt = 0;
@@ -167,6 +169,10 @@ class EnphaseEnvoyPlugin implements IntegrationPlugin {
     this.metersReadAt = 0;
     this.inverterDueAt = 0;
     this.renewalGate.reset();
+    // The address may now lead to another gateway: read its serial number again.
+    this.serial = null;
+    this.serialKept = false;
+    this.lostSince = null;
     this.running = true;
     this.status = "disconnected";
     this.detail = "Connecting to the gateway";
@@ -194,8 +200,12 @@ class EnphaseEnvoyPlugin implements IntegrationPlugin {
 
   private schedule(delayMs: number): void {
     if (!this.running) return;
+    const client = this.client;
     this.timer = setTimeout(() => {
-      void this.poll().finally(() => this.schedule(this.meterIntervalMs()));
+      void this.poll().finally(() => {
+        // Restarted during this reading: the new start has its own loop.
+        if (this.client === client) this.schedule(this.meterIntervalMs());
+      });
     }, delayMs);
   }
 
@@ -209,11 +219,13 @@ class EnphaseEnvoyPlugin implements IntegrationPlugin {
         await this.withAuthRetry(client, () => this.pollInverters(client));
         this.inverterDueAt = Date.now() + this.inverterIntervalMs();
       }
+      if (this.client !== client) return; // stopped or restarted during the reading
       this.lastPollAt = new Date().toISOString();
       this.setConnected();
       this.lostSince = null;
       await this.rememberSerial(client);
     } catch (err) {
+      if (this.client !== client) return;
       this.setFailed(err);
       // An HTTP answer means the gateway was reached: it has not moved.
       if (!(err instanceof HttpError)) this.maybeRescan();
@@ -309,12 +321,18 @@ class EnphaseEnvoyPlugin implements IntegrationPlugin {
 
   // ---------- Finding the gateway at another address ----------
 
-  /** Keeps the gateway's serial number, to recognise it at another address. */
+  /**
+   * Keeps the gateway's serial number, to recognise it at another address.
+   * Checked once per start, so that a replaced gateway is the one looked for.
+   */
   private async rememberSerial(client: EnvoyClient): Promise<void> {
-    if (this.setting("envoy_serial")) return;
+    if (this.serialKept) return;
     try {
-      this.serial ??= await client.readSerial();
-      this.settings.set(`${PREFIX}envoy_serial`, this.serial);
+      const serial = this.serial ?? (await client.readSerial());
+      if (this.client !== client) return;
+      this.serial = serial;
+      if (this.setting("envoy_serial") !== serial) this.settings.set(`${PREFIX}envoy_serial`, serial);
+      this.serialKept = true;
     } catch {
       // Not essential: tried again at the next reading.
     }
@@ -331,11 +349,14 @@ class EnphaseEnvoyPlugin implements IntegrationPlugin {
     const host = this.setting("envoy_host");
     const serial = this.setting("envoy_serial") ?? this.serial ?? undefined;
     if (!host || !serial) return;
+    const client = this.client;
     this.scanning = true;
     this.lastScanAt = Date.now();
     this.logger.info({ host }, "Gateway unreachable: looking for it on the network");
     try {
       const found = await findGateway(host, serial);
+      // Stopped or restarted during the search: leave the plugin as it is.
+      if (this.client !== client) return;
       if (!found) {
         this.logger.warn({ host }, "Gateway not found on the network; next search in 10 minutes");
         return;
@@ -343,7 +364,6 @@ class EnphaseEnvoyPlugin implements IntegrationPlugin {
       if (found === host || this.setting("envoy_host") !== host) return;
       this.logger.warn({ from: host, to: found }, "Gateway found at a new address: settings updated");
       this.settings.set(`${PREFIX}envoy_host`, found);
-      this.lostSince = null;
       await this.start();
     } catch (err) {
       this.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "Gateway search failed");

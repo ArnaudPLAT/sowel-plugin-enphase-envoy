@@ -2,7 +2,7 @@
   "id": "enphase-envoy",
   "type": "integration",
   "name": "Enphase Envoy",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Enphase IQ Gateway / Envoy-S over the local network: production, consumption, grid and every micro-inverter",
   "icon": "Sun",
   "repo": "ArnaudPLAT/sowel-plugin-enphase-envoy",
