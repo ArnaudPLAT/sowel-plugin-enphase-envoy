@@ -5,6 +5,9 @@
  * - production, grid and whole-house consumption, every `meter_interval_s`;
  * - every micro-inverter, every `inverter_interval_s`.
  *
+ * If the gateway's IP address changes, the plugin finds it again on the same
+ * network by its serial number (see rediscover.ts) and keeps the new address.
+ *
  * Firmware 7+ needs an access token. Given the owner's Enphase account, the
  * plugin renews the token by itself before it expires and keeps it in its
  * settings; otherwise a token pasted by hand is used until it expires.
@@ -12,6 +15,7 @@
 
 import { CounterDelta } from "./counter-delta.js";
 import { EnvoyClient, HttpError } from "./envoy-client.js";
+import { findGateway } from "./rediscover.js";
 import {
   DEV_CONSUMPTION,
   DEV_GRID,
@@ -50,6 +54,10 @@ const DEFAULT_INVERTER_S = 60;
 const METER_LIST_REFRESH_MS = 3600_000;
 /** Ask Enphase for a token at most this often, after a failure as after a refused new token. */
 const RENEW_SPACING_MS = 15 * 60_000;
+/** The gateway unreachable this long: look for it on the other addresses of the network. */
+const LOST_BEFORE_SCAN_MS = 2 * 60_000;
+/** While it stays lost, scan again this often. */
+const SCAN_EVERY_MS = 10 * 60_000;
 /** Largest energy credited from one reading: a few hours of catch-up, never a lifetime counter. */
 const MAX_METER_DELTA_WH = 50_000;
 const MAX_INVERTER_DELTA_WH = 5_000;
@@ -88,6 +96,10 @@ class EnphaseEnvoyPlugin implements IntegrationPlugin {
   private readonly onlineInverters = new Set<string>();
   private meterDelta: CounterDelta;
   private inverterDelta: CounterDelta;
+  /** When the gateway stopped answering; null while it answers. */
+  private lostSince: number | null = null;
+  private lastScanAt = 0;
+  private scanning = false;
 
   constructor(deps: PluginDeps) {
     this.logger = deps.logger;
@@ -199,8 +211,12 @@ class EnphaseEnvoyPlugin implements IntegrationPlugin {
       }
       this.lastPollAt = new Date().toISOString();
       this.setConnected();
+      this.lostSince = null;
+      await this.rememberSerial(client);
     } catch (err) {
       this.setFailed(err);
+      // An HTTP answer means the gateway was reached: it has not moved.
+      if (!(err instanceof HttpError)) this.maybeRescan();
     }
   }
 
@@ -289,6 +305,51 @@ class EnphaseEnvoyPlugin implements IntegrationPlugin {
     this.settings.set(`${PREFIX}token`, token);
     const exp = tokenExpiry(token);
     this.logger.info({ expires: exp ? new Date(exp * 1000).toISOString() : null }, "Gateway token renewed");
+  }
+
+  // ---------- Finding the gateway at another address ----------
+
+  /** Keeps the gateway's serial number, to recognise it at another address. */
+  private async rememberSerial(client: EnvoyClient): Promise<void> {
+    if (this.setting("envoy_serial")) return;
+    try {
+      this.serial ??= await client.readSerial();
+      this.settings.set(`${PREFIX}envoy_serial`, this.serial);
+    } catch {
+      // Not essential: tried again at the next reading.
+    }
+  }
+
+  private maybeRescan(): void {
+    const now = Date.now();
+    this.lostSince ??= now;
+    if (this.scanning || now - this.lostSince < LOST_BEFORE_SCAN_MS || now - this.lastScanAt < SCAN_EVERY_MS) return;
+    void this.rescan();
+  }
+
+  private async rescan(): Promise<void> {
+    const host = this.setting("envoy_host");
+    const serial = this.setting("envoy_serial") ?? this.serial ?? undefined;
+    if (!host || !serial) return;
+    this.scanning = true;
+    this.lastScanAt = Date.now();
+    this.logger.info({ host }, "Gateway unreachable: looking for it on the network");
+    try {
+      const found = await findGateway(host, serial);
+      if (!found) {
+        this.logger.warn({ host }, "Gateway not found on the network; next search in 10 minutes");
+        return;
+      }
+      if (found === host || this.setting("envoy_host") !== host) return;
+      this.logger.warn({ from: host, to: found }, "Gateway found at a new address: settings updated");
+      this.settings.set(`${PREFIX}envoy_host`, found);
+      this.lostSince = null;
+      await this.start();
+    } catch (err) {
+      this.logger.warn({ err: err instanceof Error ? err.message : String(err) }, "Gateway search failed");
+    } finally {
+      this.scanning = false;
+    }
   }
 
   // ---------- Status ----------

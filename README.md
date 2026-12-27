@@ -35,6 +35,8 @@ a counter reset, a failed read or a rounding never adds energy twice or a whole 
    then install **Enphase Envoy**.
 2. Fill in its settings:
    - **Gateway address**: the gateway's IP address. Reserve it in your router so it never changes.
+     If it changes anyway, the plugin finds the gateway again on the same network (by its serial
+     number) after two minutes without an answer, and keeps the new address.
    - **Enphase account email and password**: the account you use in the Enphase app. Firmware 7
      and later only answers with an access token; the plugin uses the account to get one, and
      renews it on its own before it expires (owner tokens last a year).
@@ -87,6 +89,8 @@ chaque micro-onduleur. Elle ne fait que lire : elle ne modifie jamais rien sur l
 2. Remplissez ses réglages :
    - **Adresse de la passerelle** : son adresse IP. Réservez-la dans votre box pour qu'elle ne
      change pas.
+     Si elle change quand même, le plugin retrouve la passerelle sur le même réseau (par son numéro
+     de série) après deux minutes sans réponse, et garde la nouvelle adresse.
    - **E-mail et mot de passe du compte Enphase** : ceux de l'application Enphase. Depuis la
      version 7, la passerelle exige un jeton d'accès ; l'extension l'obtient avec ce compte et le
      renouvelle seule avant qu'il expire (un jeton propriétaire dure un an).
