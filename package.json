@@ -1,6 +1,6 @@
 {
   "name": "sowel-plugin-enphase-envoy",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "description": "Sowel plugin: Enphase IQ Gateway / Envoy-S over the local network",
   "type": "module",
   "main": "dist/index.js",
